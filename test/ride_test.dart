@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hello_flutter/ride/auto_pause.dart';
 import 'package:hello_flutter/ride/location_source.dart';
 import 'package:hello_flutter/ride/ride_controller.dart';
 import 'package:hello_flutter/ride/ride_stats.dart';
 import 'package:hello_flutter/ride/ride_store.dart';
+import 'package:xml/xml.dart';
 
 import 'helpers.dart';
 
@@ -13,7 +15,7 @@ void main() {
     test('measures distance and average speed', () {
       final stats = RideStats();
       for (var s = 0; s <= 100; s++) {
-        expect(stats.add(fix(s, s * 5.0)), isTrue);
+        expect(stats.add(fix(s, s * 5.0)), hasLength(1));
       }
       expect(stats.distanceMeters, closeTo(500, 6));
       expect(stats.averageSpeed, closeTo(5, 0.1));
@@ -30,9 +32,9 @@ void main() {
 
     test('rejects inaccurate, repeated and jumping fixes', () {
       final stats = RideStats()..add(fix(0, 0));
-      expect(stats.add(fix(1, 5, accuracy: 80)), isFalse);
-      expect(stats.add(fix(0, 5)), isFalse);
-      expect(stats.add(fix(1, 900)), isFalse);
+      expect(stats.add(fix(1, 5, accuracy: 80)), isEmpty);
+      expect(stats.add(fix(0, 5)), isEmpty);
+      expect(stats.add(fix(1, 900)), isEmpty);
       expect(stats.distanceMeters, 0);
     });
 
@@ -42,6 +44,83 @@ void main() {
         stats.add(fix(s, s * 6.0, speed: 0, speedAccuracy: 0));
       }
       expect(stats.distanceMeters, closeTo(60, 1));
+    });
+  });
+
+  group('auto-pause', () {
+    /// Feeds one speed (km/h) per second and returns when it was paused.
+    List<bool> run(List<double> speeds) {
+      final pause = AutoPause();
+      return [
+        for (final (s, kmh) in speeds.indexed)
+          () {
+            pause.add(t0.add(Duration(seconds: s)), kmh / 3.6);
+            return pause.paused;
+          }(),
+      ];
+    }
+
+    test('pauses after 3 seconds and resumes on the second fast reading', () {
+      expect(run([20, 0, 0, 0, 0, 0, 5, 5, 20]), [
+        ...[false, false, false, false],
+        ...[true, true, true],
+        ...[false, false],
+      ]);
+    });
+
+    test('keeps going on slow climbs and brief stops', () {
+      expect(run(List.filled(30, 4)), everyElement(isFalse));
+      expect(run([10, 0, 0, 3, 0, 0, 3, 10]), everyElement(isFalse));
+    });
+
+    test('stays paused through drift and single spikes', () {
+      final paused = run([0, 0, 0, 0, 3, 3.5, 1, 6, 0, 3, 6, 1]);
+      expect(paused.skip(3), everyElement(isTrue));
+    });
+
+    test('does not pause because the signal was lost', () {
+      final pause = AutoPause()..add(t0, 0);
+      pause.add(t0.add(const Duration(minutes: 1)), 0);
+      expect(pause.paused, isFalse);
+      // A sparse signal must still be able to end a pause.
+      pause.add(t0.add(const Duration(seconds: 63)), 0);
+      expect(pause.paused, isTrue);
+      pause.add(t0.add(const Duration(seconds: 80)), 5);
+      pause.add(t0.add(const Duration(seconds: 90)), 5);
+      expect(pause.paused, isFalse);
+    });
+
+    test('leaves the stop out of distance and moving time', () {
+      final stats = RideStats(autoPause: true);
+      for (var s = 0; s <= 10; s++) {
+        stats.add(fix(s, s * 4.0, speed: 4));
+      }
+      for (var s = 11; s <= 60; s++) {
+        stats.add(fix(s, 40 + (s % 3), speed: 0));
+      }
+      expect(stats.paused, isTrue);
+      expect(stats.distanceMeters, closeTo(40, 0.5));
+
+      // Rolled the bike 30 m while paused, then rode another 40 m.
+      expect(stats.add(fix(61, 70, speed: 4)), isEmpty);
+      expect(stats.add(fix(62, 74, speed: 4)), hasLength(2));
+      for (var s = 63; s <= 71; s++) {
+        stats.add(fix(s, 70 + (s - 61) * 4.0, speed: 4));
+      }
+      expect(stats.distanceMeters, closeTo(80, 0.5));
+      expect(stats.movingTime, const Duration(seconds: 20));
+      expect(stats.averageSpeed, closeTo(4, 0.05));
+    });
+
+    test('turning it off ends the pause', () {
+      final stats = RideStats(autoPause: true);
+      for (var s = 0; s <= 10; s++) {
+        stats.add(fix(s, 0, speed: 0));
+      }
+      expect(stats.paused, isTrue);
+      stats.autoPause = false;
+      expect(stats.add(fix(11, 0, speed: 0)), hasLength(1));
+      expect(stats.paused, isFalse);
     });
   });
 
@@ -110,6 +189,60 @@ void main() {
       await ride.setForeground(true);
       expect(location.subscriptions, [false, true, false]);
       expect(location.active, 1);
+    });
+
+    test('controller pauses the clock and splits the track', () async {
+      var clock = DateTime(2026, 1, 1, 15);
+      final location = FakeLocation();
+      final ride = RideController(
+        location: location,
+        store: store,
+        now: () => clock,
+      );
+      addTearDown(ride.dispose);
+      await ride.start();
+      final startedAt = clock;
+      void at(int second, double north, double speed) {
+        clock = startedAt.add(Duration(seconds: second));
+        location.emit(fix(second, north, speed: speed));
+      }
+
+      for (var s = 0; s <= 10; s++) {
+        at(s, s * 5.0, 5);
+      }
+      for (var s = 11; s <= 40; s++) {
+        at(s, 50, 0);
+      }
+      expect(ride.isPaused, isTrue);
+      // The stop began at 11 s although it was detected at 14 s.
+      expect(ride.rideTime, const Duration(seconds: 11));
+      expect(ride.totalTime, const Duration(seconds: 40));
+
+      // Killed while paused: the ride so far must be recoverable.
+      final part = store.directory.listSync().single as File;
+      final copy = RideStore(Directory('${dir.path}/copy'))
+        ..directory.createSync();
+      part.copySync('${copy.directory.path}/a.gpx.part');
+      copy.recover();
+      expect(
+        XmlDocument.parse(
+          copy.list().single.readAsStringSync(),
+        ).findAllElements('trkpt'),
+        hasLength(14),
+      );
+
+      for (var s = 41; s <= 50; s++) {
+        at(s, 50 + (s - 41) * 5.0, 5);
+      }
+      expect(ride.isPaused, isFalse);
+      expect(ride.rideTime, const Duration(seconds: 20));
+      final gpx = XmlDocument.parse((await ride.stop())!.readAsStringSync());
+      expect(gpx.findAllElements('trkseg').map((e) => e.childElements.length), [
+        14,
+        10,
+      ]);
+      expect(ride.rideTime, const Duration(seconds: 20));
+      expect(ride.totalTime, const Duration(seconds: 50));
     });
 
     test('does not record without permission or without a fix', () async {

@@ -99,15 +99,6 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
     builder: (context, _) => Scaffold(
       appBar: AppBar(
         title: const Text('Baikom'),
-        leading: IconButton(
-          icon: const Icon(Icons.menu),
-          tooltip: 'Saved rides',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => RidesScreen(store: _ride.store),
-            ),
-          ),
-        ),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 8),
@@ -126,6 +117,7 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
           ),
         ],
       ),
+      drawer: _buildMenu(),
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -133,6 +125,20 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
             return Column(
               children: [
                 ?_buildStatus(),
+                if (_ride.isPaused)
+                  Container(
+                    width: double.infinity,
+                    color: Colors.orange,
+                    padding: const EdgeInsets.all(6),
+                    child: const Text(
+                      'PAUSED',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
                 Expanded(
                   child: Flex(
                     direction: landscape ? Axis.horizontal : Axis.vertical,
@@ -148,6 +154,37 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
               ],
             );
           },
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildMenu() => Drawer(
+    child: SafeArea(
+      child: Builder(
+        builder: (context) => ListView(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.directions_bike),
+              title: const Text('Saved rides'),
+              onTap: () {
+                Navigator.of(context)
+                  ..pop()
+                  ..push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => RidesScreen(store: _ride.store),
+                    ),
+                  );
+              },
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.pause_circle_outline),
+              title: const Text('Auto-pause'),
+              subtitle: const Text('Pause the ride while you are stopped'),
+              value: _ride.autoPause,
+              onChanged: (value) => _ride.autoPause = value,
+            ),
+          ],
         ),
       ),
     ),
@@ -211,8 +248,6 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
 
   Widget _buildGrid() {
     final average = _ride.stats.averageSpeed * 3.6;
-    final time = _ride.rideTime;
-    String two(int n) => n.toString().padLeft(2, '0');
     const line = BorderSide(color: Colors.grey, width: 0.5);
     Widget row(Widget a, Widget b) => Expanded(
       child: Row(
@@ -239,15 +274,20 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
         row(
           _Tile(
             'RIDE TIME',
-            '${time.inHours}:${two(time.inMinutes % 60)}'
-                ':${two(time.inSeconds % 60)}',
-            '',
+            _formatDuration(_ride.rideTime),
+            'total ${_formatDuration(_ride.totalTime)}',
           ),
           _Tile('ALTITUDE', _ride.altitude?.round().toString() ?? '-', 'm'),
         ),
       ],
     );
   }
+}
+
+String _formatDuration(Duration time) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${time.inHours}:${two(time.inMinutes % 60)}'
+      ':${two(time.inSeconds % 60)}';
 }
 
 const _unitStyle = TextStyle(fontSize: 18, color: Colors.grey);

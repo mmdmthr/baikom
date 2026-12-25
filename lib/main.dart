@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'ride/location_source.dart';
 import 'ride/ride_controller.dart';
@@ -12,9 +13,13 @@ import 'screens/speedometer_screen.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final documents = await getApplicationDocumentsDirectory();
+  const autoPauseKey = 'auto_pause';
+  final preferences = SharedPreferencesAsync();
   final controller = RideController(
     location: const LocationSource(),
     store: RideStore(Directory('${documents.path}/rides')),
+    autoPause: await preferences.getBool(autoPauseKey) ?? true,
+    saveAutoPause: (value) => preferences.setBool(autoPauseKey, value),
   );
   runApp(
     BaikomApp(

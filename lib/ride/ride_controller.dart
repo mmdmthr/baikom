@@ -10,10 +10,21 @@ import 'ride_store.dart';
 
 /// Live GPS readings and the ride being recorded.
 class RideController extends ChangeNotifier {
-  RideController({required this.location, required this.store});
+  RideController({
+    required this.location,
+    required this.store,
+    this._autoPause = true,
+    this.saveAutoPause,
+    this.now = DateTime.now,
+  });
 
   final LocationSource location;
   final RideStore store;
+
+  /// Remembers a changed [autoPause] setting.
+  final Future<void> Function(bool)? saveAutoPause;
+
+  final DateTime Function() now;
 
   /// A fix older than this no longer describes the current speed.
   static const staleAfter = Duration(seconds: 5);
@@ -22,7 +33,11 @@ class RideController extends ChangeNotifier {
   String? error;
   RideStats stats = RideStats();
   DateTime? _startedAt;
+  DateTime? _pausedAt;
+  Duration _pausedTime = Duration.zero;
   Duration _finishedTime = Duration.zero;
+  Duration _finishedTotalTime = Duration.zero;
+  bool _autoPause;
 
   RideFile? _file;
   Position? _fix;
@@ -35,9 +50,22 @@ class RideController extends ChangeNotifier {
 
   bool get isRecording => _file != null;
 
+  bool get isPaused => isRecording && stats.paused;
+
+  /// Whether the ride pauses by itself while the rider is stopped.
+  bool get autoPause => _autoPause;
+
+  set autoPause(bool value) {
+    _autoPause = stats.autoPause = value;
+    _notify();
+    saveAutoPause?.call(value).catchError((Object e) {
+      error = 'Could not save the setting: $e';
+      _notify();
+    });
+  }
+
   bool get hasFix =>
-      _fixReceivedAt != null &&
-      DateTime.now().difference(_fixReceivedAt!) < staleAfter;
+      _fixReceivedAt != null && now().difference(_fixReceivedAt!) < staleAfter;
 
   /// Current speed in km/h.
   double get speedKmh {
@@ -47,10 +75,14 @@ class RideController extends ChangeNotifier {
 
   double? get altitude => hasFix ? altitudeOf(_fix!) : null;
 
-  /// Time since the ride was started, including stops.
+  /// Time since the ride was started, excluding pauses.
   Duration get rideTime => _startedAt == null
       ? _finishedTime
-      : DateTime.now().difference(_startedAt!);
+      : (_pausedAt ?? now()).difference(_startedAt!) - _pausedTime;
+
+  /// Time since the ride was started, including pauses.
+  Duration get totalTime =>
+      _startedAt == null ? _finishedTotalTime : now().difference(_startedAt!);
 
   /// Starts showing live readings.
   Future<void> init() {
@@ -85,16 +117,18 @@ class RideController extends ChangeNotifier {
     if (isRecording) return;
     problem = await location.prepare(ask: true);
     if (problem != null) return;
-    final now = DateTime.now();
+    final startedAt = now();
     try {
-      _file = store.create(now);
+      _file = store.create(startedAt);
     } on FileSystemException catch (e) {
       error = 'Could not save the ride: ${e.message}';
       return;
     }
     error = null;
-    stats = RideStats();
-    _startedAt = now;
+    stats = RideStats(autoPause: _autoPause);
+    _startedAt = startedAt;
+    _pausedAt = null;
+    _pausedTime = Duration.zero;
     await _listen();
   });
 
@@ -105,6 +139,7 @@ class RideController extends ChangeNotifier {
       final file = _file;
       if (file == null) return;
       _finishedTime = rideTime;
+      _finishedTotalTime = totalTime;
       _startedAt = null;
       _file = null;
       try {
@@ -159,17 +194,34 @@ class RideController extends ChangeNotifier {
 
   void _onFix(Position fix) {
     _fix = fix;
-    _fixReceivedAt = DateTime.now();
+    _fixReceivedAt = now();
     problem = null;
     final file = _file;
-    if (file != null && stats.add(fix)) {
+    if (file != null) {
+      final wasPaused = stats.paused;
+      final track = stats.add(fix);
+      if (stats.paused != wasPaused) _onPauseChanged(fix);
       try {
-        file.add(fix);
+        if (wasPaused && !stats.paused) file.startSegment();
+        track.forEach(file.add);
       } on FileSystemException catch (e) {
         error = 'Could not save the ride: ${e.message}';
       }
     }
     _notify();
+  }
+
+  void _onPauseChanged(Position fix) {
+    // The GPS and phone clocks can differ, so only use the GPS clock to see how
+    // long ago the change happened.
+    final at = now().subtract(fix.timestamp.difference(stats.pauseChangedAt!));
+    final pausedAt = _pausedAt;
+    if (stats.paused) {
+      _pausedAt = at.isBefore(_startedAt!) ? _startedAt : at;
+    } else if (pausedAt != null) {
+      if (at.isAfter(pausedAt)) _pausedTime += at.difference(pausedAt);
+      _pausedAt = null;
+    }
   }
 
   void _notify() {

@@ -95,6 +95,10 @@ class RideFile {
     );
   }
 
+  /// Starts a new track segment, leaving a gap after the last point.
+  void startSegment() =>
+      _file.writeAsStringSync('</trkseg><trkseg>\n', mode: FileMode.append);
+
   /// Returns the finished GPX file, or null if no point was recorded.
   File? finish() => RideStore._finish(_file);
 }

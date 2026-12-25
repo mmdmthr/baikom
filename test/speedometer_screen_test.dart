@@ -51,11 +51,21 @@ void main() {
       await tester.pump();
       expect(find.text('0.12'), findsOneWidget);
 
+      expect(find.text('PAUSED'), findsNothing);
+      for (var s = 22; s <= 30; s++) {
+        location.emit(fix(s, 126, speed: 0));
+      }
+      await tester.pump();
+      expect(find.text('PAUSED'), findsOneWidget);
+      expect(find.textContaining('total 0:00:'), findsOneWidget);
+
       await tester.tap(find.byIcon(Icons.stop));
       await settle(tester);
       expect(find.text('Ride saved'), findsOneWidget);
 
       await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved rides'));
       await tester.pumpAndSettle();
       expect(find.textContaining('ride-2'), findsOneWidget);
 
@@ -63,6 +73,26 @@ void main() {
       ride.dispose();
     });
   }
+
+  testWidgets('auto-pause can be switched off', (tester) async {
+    final saved = <bool>[];
+    final ride = RideController(
+      location: FakeLocation(),
+      store: RideStore(Directory('unused')),
+      saveAutoPause: (value) async => saved.add(value),
+    );
+    await tester.pumpWidget(
+      BaikomApp(controller: ride, readBattery: () async => 39),
+    );
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Auto-pause'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    expect(saved, [false]);
+    await tester.pumpWidget(const SizedBox());
+    ride.dispose();
+  });
 
   testWidgets('explains missing permission', (tester) async {
     final dir = Directory.systemTemp.createTempSync('baikom');
