@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A bicycle, as on a traffic sign, on a folded map. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M27,37 L44.5,32 L44.5,71 L27,76 Z" android:fillColor="#FFFFFF"/>
+    <path android:pathData="M44.5,32 L63.5,37 L63.5,76 L44.5,71 Z" android:fillColor="#C9D7EA"/>
+    <path android:pathData="M63.5,37 L81,32 L81,71 L63.5,76 Z" android:fillColor="#FFFFFF"/>
+    <path android:pathData="M32.5,60.5 a8.5,8.5 0 1,0 17.0,0 a8.5,8.5 0 1,0 -17.0,0" android:strokeColor="#112D4E" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M58.5,60.5 a8.5,8.5 0 1,0 17.0,0 a8.5,8.5 0 1,0 -17.0,0" android:strokeColor="#112D4E" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M41,60.5 L47.8,48 L61.5,48 L52.5,60.5 Z" android:strokeColor="#112D4E" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M52.5,60.5 L46.3,43.8" android:strokeColor="#112D4E" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M43,43.8 L50,43.8" android:strokeColor="#112D4E" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+    <path android:pathData="M67,60.5 L60.3,42.5 L65.5,42.5" android:strokeColor="#112D4E" android:strokeWidth="2.9" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+</vector>

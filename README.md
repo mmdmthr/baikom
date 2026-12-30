@@ -34,3 +34,16 @@ The map style, fonts and icons are part of the app, in `assets/map`. They are ma
 ```sh
 BAIKOM_REFERENCE_RIDE=/path/to/ride.fit flutter test test/reference_ride_test.dart
 ```
+
+## Releasing
+
+A release is signed with a key that isn't in this repository. Create `android/key.properties`, which Git ignores:
+
+```properties
+storeFile=/path/to/baikom-release.jks
+keyAlias=baikom
+storePassword=...
+keyPassword=...
+```
+
+Then raise the version in `pubspec.yaml` and run `flutter build apk --release --target-platform android-arm64 --split-per-abi`. Without `key.properties` the build is signed with the debug key, which is only good for testing: Android doesn't install an update that has a different key.
