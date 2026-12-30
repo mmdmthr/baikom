@@ -95,7 +95,7 @@ void main() {
       expect(find.text('0.12'), findsOneWidget);
 
       expect(find.text('PAUSED'), findsNothing);
-      for (var s = 22; s <= 30; s++) {
+      for (var s = 22; s <= 40; s++) {
         location.emit(fix(s, 126, speed: 0));
       }
       await tester.pump();

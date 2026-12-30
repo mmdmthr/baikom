@@ -78,7 +78,7 @@ void main() {
     for (var s = 0; s <= 10; s++) {
       ride.add(fix(s, s * 4.0, speed: 4));
     }
-    // Stops at 11 s, which is only certain at 14 s. The position drifts.
+    // Stops at 11 s, which is only certain at 21 s. The position drifts.
     for (var s = 11; s <= 60; s++) {
       ride.add(fix(s, 40 + (s - 11) % 3, speed: 0));
     }
@@ -130,7 +130,7 @@ void main() {
         before.add(fix(s, s * 5.0));
       }
       if (pausedBefore) {
-        for (var s = 11; s <= 20; s++) {
+        for (var s = 11; s <= 25; s++) {
           before.add(fix(s, 50, speed: 0));
         }
       }
@@ -155,7 +155,7 @@ void main() {
         Duration(seconds: pausedBefore ? 21 : 20),
       );
       expect(ride.events.map((e) => e.paused), [true, false]);
-      expect(ride.points, hasLength(pausedBefore ? 32 : 22));
+      expect(ride.points, hasLength(pausedBefore ? 37 : 22));
     });
   }
 }

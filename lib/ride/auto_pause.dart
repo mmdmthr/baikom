@@ -1,8 +1,9 @@
 /// Decides from speed readings whether the rider is riding or stopped.
 class AutoPause {
-  /// Riding turns into a pause after [pauseAfter] below this speed (m/s).
+  /// Riding turns into a pause after [pauseAfter] below this speed (m/s). The
+  /// delay is long enough to leave out short waits, such as at an intersection.
   static const pauseBelow = 2 / 3.6;
-  static const pauseAfter = Duration(seconds: 3);
+  static const pauseAfter = Duration(seconds: 10);
 
   /// A pause ends after two readings in a row above this speed (m/s). It is
   /// higher than [pauseBelow] so the state doesn't flicker in between.
