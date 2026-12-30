@@ -84,9 +84,17 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
     if (mounted) setState(() => _battery = level);
   }
 
-  Future<void> _toggleRide() async {
-    if (!_ride.isRecording) return _ride.start();
+  void _toggleRide() {
+    if (!_ride.isRecording) {
+      _ride.start();
+    } else if (_ride.isPaused) {
+      _ride.resume();
+    } else {
+      _ride.pause();
+    }
+  }
 
+  Future<void> _stopRide() async {
     final saved = await _ride.stop();
     if (!mounted) return;
     if (saved) {
@@ -121,82 +129,104 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _ride,
-    builder: (context, _) => Scaffold(
-      appBar: AppBar(
-        title: const Text('Baikom'),
-        actions: [
-          IconButton(
-            iconSize: 32,
-            icon: Icon(_showMap ? Icons.speed : Icons.map),
-            tooltip: _showMap ? 'Show the speedometer' : 'Show the map',
-            onPressed: () => setState(() => _showMap = !_showMap),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: IconButton.filled(
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: _ride.isRecording
-                    ? Colors.red
-                    : Theme.of(context).colorScheme.primary,
-              ),
-              iconSize: 32,
-              icon: Icon(_ride.isRecording ? Icons.stop : Icons.play_arrow),
-              tooltip: _ride.isRecording ? 'Stop ride' : 'Start ride',
-              onPressed: _toggleRide,
+    builder: (context, _) =>
+        _buildScaffold(context, riding: _ride.isRecording && !_ride.isPaused),
+  );
+
+  Widget _buildScaffold(
+    BuildContext context, {
+    required bool riding,
+  }) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Baikom'),
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: IconButton.filled(
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: Theme.of(context).colorScheme.primary,
             ),
+            iconSize: 32,
+            icon: Icon(riding ? Icons.pause : Icons.play_arrow),
+            tooltip: riding
+                ? 'Pause ride'
+                : _ride.isRecording
+                ? 'Resume ride'
+                : 'Start ride',
+            onPressed: _toggleRide,
           ),
-        ],
-      ),
-      drawer: _buildMenu(),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final landscape = constraints.maxWidth > constraints.maxHeight;
-            return Column(
-              children: [
-                ?_buildStatus(),
-                if (_ride.isPaused)
-                  Container(
-                    width: double.infinity,
-                    color: Colors.orange,
-                    padding: const EdgeInsets.all(6),
-                    child: const Text(
-                      'PAUSED',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                if (_showMap) ...[
-                  Expanded(
-                    child: RideMap(
-                      ride: _ride,
-                      maps: widget.maps,
-                      routes: widget.routes,
-                    ),
-                  ),
-                  SizedBox(height: 84, child: _buildStrip()),
-                ] else
-                  Expanded(
-                    child: Flex(
-                      direction: landscape ? Axis.horizontal : Axis.vertical,
-                      children: [
-                        Flexible(
-                          flex: landscape ? 1 : 3,
-                          child: Center(child: _buildGauge()),
-                        ),
-                        Expanded(flex: landscape ? 1 : 2, child: _buildGrid()),
-                      ],
-                    ),
-                  ),
-              ],
-            );
-          },
         ),
+      ],
+    ),
+    drawer: _buildMenu(),
+    bottomNavigationBar: NavigationBar(
+      height: 64,
+      selectedIndex: _showMap ? 1 : 0,
+      onDestinationSelected: (index) => setState(() => _showMap = index == 1),
+      destinations: const [
+        NavigationDestination(icon: Icon(Icons.speed), label: 'Speedometer'),
+        NavigationDestination(icon: Icon(Icons.map), label: 'Map'),
+      ],
+    ),
+    body: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final landscape = constraints.maxWidth > constraints.maxHeight;
+          return Column(
+            children: [
+              ?_buildStatus(),
+              if (_ride.isPaused) _buildPaused(),
+              if (_showMap) ...[
+                Expanded(
+                  child: RideMap(
+                    ride: _ride,
+                    maps: widget.maps,
+                    routes: widget.routes,
+                  ),
+                ),
+                SizedBox(height: 84, child: _buildStrip()),
+              ] else
+                Expanded(
+                  child: Flex(
+                    direction: landscape ? Axis.horizontal : Axis.vertical,
+                    children: [
+                      Flexible(
+                        flex: landscape ? 1 : 3,
+                        child: Center(child: _buildGauge()),
+                      ),
+                      Expanded(flex: landscape ? 1 : 2, child: _buildGrid()),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
       ),
+    ),
+  );
+
+  /// Shown during a pause. This is the only place to stop the ride, far from the
+  /// other buttons, so that it can't be stopped by accident.
+  Widget _buildPaused() => Container(
+    color: Colors.orange,
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    child: Row(
+      children: [
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: Colors.red.shade800),
+          onPressed: _stopRide,
+          icon: const Icon(Icons.stop),
+          label: const Text('STOP'),
+        ),
+        Expanded(
+          child: Text(
+            _ride.isPausedByRider ? 'PAUSED' : 'AUTO-PAUSED',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+        ),
+      ],
     ),
   );
 
@@ -420,7 +450,7 @@ class _Tile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(6),
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

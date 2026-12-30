@@ -1,4 +1,4 @@
-package com.example.hello_flutter
+package io.github.mmdmthr.baikom
 
 import android.Manifest
 import android.app.Activity

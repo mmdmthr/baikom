@@ -65,6 +65,9 @@ class RideController extends ChangeNotifier {
 
   bool get isPaused => _engine?.paused ?? false;
 
+  /// Whether the rider paused the ride, rather than auto-pause.
+  bool get isPausedByRider => _engine?.heldByRider ?? false;
+
   /// Whether the ride pauses by itself while the rider is stopped.
   bool get autoPause => _autoPause;
 
@@ -157,6 +160,17 @@ class RideController extends ChangeNotifier {
     final id = await store.create(now());
     await _record(id, TrackEngine(autoPause: _autoPause));
   });
+
+  /// Pauses the ride until [resume].
+  void pause() => _saveEvents(_engine?.pause(_gpsNow));
+
+  /// Ends a pause, also an automatic one.
+  void resume() => _saveEvents(_engine?.resume(_gpsNow));
+
+  void _saveEvents(List<PauseEvent>? events) {
+    if (events != null) _save(const [], events);
+    _notify();
+  }
 
   /// Continues the interrupted ride.
   Future<void> resumeUnfinished() => _enqueue(() async {
@@ -269,17 +283,22 @@ class RideController extends ChangeNotifier {
     _fix = fix;
     _fixReceivedAt = now();
     problem = null;
-    final id = _activity;
     final engine = _engine;
-    if (id != null && engine != null) {
+    if (engine != null) {
       final update = engine.add(fix);
-      // The database runs these in order, and before anything done later.
-      store.save(id, update.points, update.events).catchError((Object e) {
-        error = 'Could not save the ride: $e';
-        _notify();
-      });
+      _save(update.points, update.events);
     }
     _notify();
+  }
+
+  void _save(List<ActivityPoint> points, List<PauseEvent> events) {
+    final id = _activity;
+    if (id == null || (points.isEmpty && events.isEmpty)) return;
+    // The database runs these in order, and before anything done later.
+    store.save(id, points, events).catchError((Object e) {
+      error = 'Could not save the ride: $e';
+      _notify();
+    });
   }
 
   void _updateScreen() {

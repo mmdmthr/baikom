@@ -109,6 +109,70 @@ void main() {
     );
   });
 
+  test('a pause by the rider only ends when the rider resumes', () {
+    final ride = Recording(TrackEngine());
+    for (var s = 0; s <= 10; s++) {
+      ride.add(fix(s, s * 5.0));
+    }
+    ride.events.addAll(ride.engine.pause(at(10)));
+    // Pushes the bike 100 m to a shop, and waits there.
+    for (var s = 11; s <= 60; s++) {
+      ride.add(fix(s, 50 + (s < 30 ? (s - 10) * 5.0 : 100)));
+    }
+    expect(ride.engine.paused, isTrue);
+    expect(ride.engine.distance, closeTo(50, 0.1));
+    expect(ride.points[30]!.status, PointStatus.paused);
+
+    ride.events.addAll(ride.engine.resume(at(60)));
+    expect(ride.engine.paused, isFalse);
+    for (var s = 61; s <= 70; s++) {
+      ride.add(fix(s, 150 + (s - 61) * 5.0));
+    }
+    expect(ride.engine.distance, closeTo(95, 0.1));
+    expect(
+      ride.engine.summary(at(70))!.movingTime,
+      const Duration(seconds: 20),
+    );
+    expect(
+      [for (final e in ride.events) (e.time, e.paused)],
+      [(at(10), true), (at(60), false)],
+    );
+  });
+
+  test('the rider can take over an automatic pause, or end it', () {
+    for (final hold in [true, false]) {
+      final ride = Recording(TrackEngine());
+      for (var s = 0; s <= 30; s++) {
+        ride.add(fix(s, 0, speed: s < 10 ? 5 : 0));
+      }
+      expect(ride.engine.paused, isTrue);
+      expect(ride.engine.heldByRider, isFalse);
+      if (hold) {
+        expect(ride.engine.pause(at(30)), isEmpty);
+      } else {
+        expect(ride.engine.resume(at(30)).single.time, at(30));
+      }
+      for (var s = 31; s <= 35; s++) {
+        ride.add(fix(s, (s - 31) * 5.0));
+      }
+      expect(ride.engine.paused, hold);
+      expect(ride.engine.distance, closeTo(hold ? 0 : 20, 0.1));
+    }
+  });
+
+  test('can be paused before the first fix', () {
+    final ride = Recording(TrackEngine());
+    expect(ride.engine.pause(at(0)), isEmpty);
+    ride.add(fix(1, 0));
+    expect(ride.engine.summary(at(1)), isNull);
+    expect(ride.engine.resume(at(2)), isEmpty);
+    ride
+      ..add(fix(3, 20))
+      ..add(fix(4, 25));
+    expect(ride.engine.start, at(3));
+    expect(ride.engine.distance, closeTo(5, 0.1));
+  });
+
   test('turning auto-pause off ends the pause', () {
     final ride = Recording(TrackEngine());
     for (var s = 0; s <= 10; s++) {

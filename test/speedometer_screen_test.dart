@@ -94,15 +94,23 @@ void main() {
       await tester.pump();
       expect(find.text('0.12'), findsOneWidget);
 
-      expect(find.text('PAUSED'), findsNothing);
+      expect(find.textContaining('PAUSED'), findsNothing);
+      expect(find.text('STOP'), findsNothing);
       for (var s = 22; s <= 40; s++) {
         location.emit(fix(s, 126, speed: 0));
       }
       await tester.pump();
-      expect(find.text('PAUSED'), findsOneWidget);
+      expect(find.text('AUTO-PAUSED'), findsOneWidget);
       expect(find.textContaining('total 0:00:'), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.stop));
+      // The rider resumes and pauses by hand.
+      await tester.tap(find.byTooltip('Resume ride'));
+      await settle(tester);
+      expect(find.text('STOP'), findsNothing);
+      await tester.tap(find.byTooltip('Pause ride'));
+      await settle(tester);
+      expect(find.text('PAUSED'), findsOneWidget);
+      await tester.tap(find.text('STOP'));
       await settle(tester);
       expect(find.text('Ride saved'), findsOneWidget);
 

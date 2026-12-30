@@ -56,12 +56,15 @@ class TrackEngine {
   /// Metres per second.
   double maxSpeed = 0;
 
-  final _pause = AutoPause();
+  AutoPause _pause = AutoPause();
   int _nextSeq = 0;
   DateTime? _start;
   DateTime? _pausedAt;
   Duration _pausedTime = Duration.zero;
+
+  /// Whether the way to the next point must not be added.
   bool _interrupted = false;
+  bool _heldByRider = false;
 
   /// The last point that wasn't rejected.
   ActivityPoint? _last;
@@ -70,7 +73,10 @@ class TrackEngine {
   /// only certain a few seconds after it happened, so these can still change.
   List<ActivityPoint> _undecided = [];
 
-  bool get paused => _pausedAt != null;
+  bool get paused => _heldByRider || _pausedAt != null;
+
+  /// Whether the rider paused the ride, so that only the rider can resume it.
+  bool get heldByRider => _heldByRider;
 
   /// Time of the first point of the ride, or null if there is none yet.
   DateTime? get start => _start;
@@ -90,6 +96,34 @@ class TrackEngine {
       movingTime: moving,
       maxSpeed: maxSpeed,
     );
+  }
+
+  /// Pauses at [time] until [resume], even if the rider moves. Returns the
+  /// events to save.
+  List<PauseEvent> pause(DateTime time) {
+    if (_heldByRider) return const [];
+    _heldByRider = true;
+    _pause = AutoPause();
+    _undecided = [];
+    final last = _last;
+    if (_start == null || last == null || _pausedAt != null) return const [];
+    final at = time.isBefore(last.time) ? last.time : time;
+    _pausedAt = at;
+    return [PauseEvent(at, paused: true)];
+  }
+
+  /// Ends any pause at [time]. Returns the events to save.
+  List<PauseEvent> resume(DateTime time) {
+    if (!paused) return const [];
+    _heldByRider = false;
+    _pause = AutoPause();
+    _undecided = [];
+    _interrupted = true;
+    final pausedAt = _pausedAt;
+    if (pausedAt == null) return const [];
+    final at = time.isBefore(pausedAt) ? pausedAt : time;
+    _endPause(at);
+    return [PauseEvent(at, paused: false)];
   }
 
   /// Marks a gap in the recording after the last point. The ride continues at
@@ -136,6 +170,10 @@ class TrackEngine {
       status: rejected ?? PointStatus.paused,
     );
     if (rejected != null) return (points: [point], events: const []);
+
+    if (_heldByRider) {
+      return (points: _append([point], null), events: const []);
+    }
 
     if (_start == null || _interrupted) {
       // Start from here, without adding the way from the last point.
