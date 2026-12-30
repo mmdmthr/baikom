@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
+import 'gps_fix.dart';
+
 enum LocationProblem { serviceDisabled, denied, deniedForever }
 
 /// Wraps geolocator so the rest of the app can be tested without a device.
@@ -34,7 +36,7 @@ class LocationSource {
 
   /// Emits about one fix per second. With [background] set, fixes keep coming
   /// while the screen is off or another app is open.
-  Stream<Position> positions({required bool background}) =>
+  Stream<GpsFix> positions({required bool background}) =>
       Geolocator.getPositionStream(
         locationSettings: switch (defaultTargetPlatform) {
           TargetPlatform.android => AndroidSettings(
@@ -62,5 +64,15 @@ class LocationSource {
           ),
           _ => const LocationSettings(accuracy: LocationAccuracy.best),
         },
-      );
+      ).map(fixFromPosition);
 }
+
+/// Geolocator reports a missing value as 0, with an accuracy of 0.
+GpsFix fixFromPosition(Position p) => GpsFix(
+  time: p.timestamp,
+  latitude: p.latitude,
+  longitude: p.longitude,
+  accuracy: p.accuracy,
+  speed: p.speed > 0 || p.speedAccuracy > 0 ? p.speed : null,
+  altitude: p.altitude == 0 && p.altitudeAccuracy <= 0 ? null : p.altitude,
+);

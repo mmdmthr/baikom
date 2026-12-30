@@ -1,64 +1,91 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:geolocator/geolocator.dart';
 
+import '../activity/activity.dart';
+import '../activity/activity_store.dart';
+import '../device.dart';
+import 'gps_fix.dart';
 import 'location_source.dart';
-import 'ride_stats.dart';
-import 'ride_store.dart';
+import 'track_engine.dart';
 
 /// Live GPS readings and the ride being recorded.
 class RideController extends ChangeNotifier {
   RideController({
     required this.location,
     required this.store,
+    required this.device,
     this._autoPause = true,
+    this._keepScreenOn = false,
     this.saveAutoPause,
+    this.saveKeepScreenOn,
     this.now = DateTime.now,
   });
 
   final LocationSource location;
-  final RideStore store;
+  final ActivityStore store;
+  final Device device;
 
-  /// Remembers a changed [autoPause] setting.
+  /// Remember a changed setting.
   final Future<void> Function(bool)? saveAutoPause;
+  final Future<void> Function(bool)? saveKeepScreenOn;
 
   final DateTime Function() now;
 
   /// A fix older than this no longer describes the current speed.
   static const staleAfter = Duration(seconds: 5);
 
+  /// Below this speed (m/s) a reading is noise, and 0 is shown.
+  static const _minShownSpeed = 0.5;
+
   LocationProblem? problem;
   String? error;
-  RideStats stats = RideStats();
-  DateTime? _startedAt;
-  DateTime? _pausedAt;
-  Duration _pausedTime = Duration.zero;
-  Duration _finishedTime = Duration.zero;
-  Duration _finishedTotalTime = Duration.zero;
-  bool _autoPause;
 
-  RideFile? _file;
-  Position? _fix;
+  /// Whether a ride was interrupted, and can be resumed or finished.
+  bool get hasUnfinished => _unfinished != null;
+  int? _unfinished;
+
+  bool _autoPause;
+  bool _keepScreenOn;
+
+  /// The ride being recorded, and afterwards the totals of the last one.
+  TrackEngine? _engine;
+  int? _activity;
+  ActivitySummary? _finished;
+
+  GpsFix? _fix;
   DateTime? _fixReceivedAt;
-  StreamSubscription<Position>? _subscription;
+  StreamSubscription<GpsFix>? _subscription;
   Timer? _ticker;
   Future<void> _pending = Future.value();
   bool _foreground = true;
   bool _disposed = false;
 
-  bool get isRecording => _file != null;
+  bool get isRecording => _activity != null;
 
-  bool get isPaused => isRecording && stats.paused;
+  bool get isPaused => _engine?.paused ?? false;
 
   /// Whether the ride pauses by itself while the rider is stopped.
   bool get autoPause => _autoPause;
 
   set autoPause(bool value) {
-    _autoPause = stats.autoPause = value;
+    _autoPause = value;
+    _engine?.autoPause = value;
+    _saveSetting(saveAutoPause, value);
+  }
+
+  /// Whether the screen stays on during a ride.
+  bool get keepScreenOn => _keepScreenOn;
+
+  set keepScreenOn(bool value) {
+    _keepScreenOn = value;
+    _saveSetting(saveKeepScreenOn, value);
+    _updateScreen();
+  }
+
+  void _saveSetting(Future<void> Function(bool)? save, bool value) {
     _notify();
-    saveAutoPause?.call(value).catchError((Object e) {
+    save?.call(value).catchError((Object e) {
       error = 'Could not save the setting: $e';
       _notify();
     });
@@ -67,32 +94,40 @@ class RideController extends ChangeNotifier {
   bool get hasFix =>
       _fixReceivedAt != null && now().difference(_fixReceivedAt!) < staleAfter;
 
+  /// The last known position, which can be old; see [hasFix].
+  GpsFix? get lastFix => _fix;
+
   /// Current speed in km/h.
   double get speedKmh {
-    final speed = hasFix ? _fix!.speed : 0.0;
-    return speed < RideStats.minMovingSpeed ? 0 : speed * 3.6;
+    final speed = hasFix ? _fix!.speed ?? 0 : 0.0;
+    return speed < _minShownSpeed ? 0 : speed * 3.6;
   }
 
-  double? get altitude => hasFix ? altitudeOf(_fix!) : null;
+  double? get altitude => hasFix ? _fix!.altitude : null;
 
-  /// Time since the ride was started, excluding pauses.
-  Duration get rideTime => _startedAt == null
-      ? _finishedTime
-      : (_pausedAt ?? now()).difference(_startedAt!) - _pausedTime;
+  /// Totals of the current ride, or else of the last one. Null before the first
+  /// GPS point.
+  ActivitySummary? get summary => _engine?.summary(_gpsNow) ?? _finished;
 
-  /// Time since the ride was started, including pauses.
-  Duration get totalTime =>
-      _startedAt == null ? _finishedTotalTime : now().difference(_startedAt!);
+  /// The current time by the GPS clock, which the phone's can differ from.
+  DateTime get _gpsNow {
+    final fix = _fix;
+    if (fix == null) return now();
+    final since = now().difference(_fixReceivedAt!);
+    return since.isNegative ? fix.time : fix.time.add(since);
+  }
 
   /// Starts showing live readings.
   Future<void> init() {
-    try {
-      store.recover();
-    } on FileSystemException catch (e) {
-      error = 'Could not recover the last ride: ${e.message}';
-    }
     // Keeps the clock and ride time going, and clears stale speeds.
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _notify());
+    _enqueue(() async {
+      for (final id in await store.unfinished()) {
+        // There can only be more than one if finishing the older one failed.
+        await _finishUnfinished();
+        _unfinished = id;
+      }
+    });
     return requestAccess();
   }
 
@@ -113,44 +148,84 @@ class RideController extends ChangeNotifier {
     });
   }
 
+  /// Starts a new ride.
   Future<void> start() => _enqueue(() async {
     if (isRecording) return;
     problem = await location.prepare(ask: true);
     if (problem != null) return;
-    final startedAt = now();
-    try {
-      _file = store.create(startedAt);
-    } on FileSystemException catch (e) {
-      error = 'Could not save the ride: ${e.message}';
-      return;
-    }
-    error = null;
-    stats = RideStats(autoPause: _autoPause);
-    _startedAt = startedAt;
-    _pausedAt = null;
-    _pausedTime = Duration.zero;
-    await _listen();
+    await _finishUnfinished();
+    final id = await store.create(now());
+    await _record(id, TrackEngine(autoPause: _autoPause));
   });
 
-  /// Stops recording. Returns the GPX file, or null if there was no GPS fix.
-  Future<File?> stop() async {
-    File? result;
+  /// Continues the interrupted ride.
+  Future<void> resumeUnfinished() => _enqueue(() async {
+    final id = _unfinished;
+    if (id == null || isRecording) return;
+    problem = await location.prepare(ask: true);
+    if (problem != null) return;
+    final engine = TrackEngine.restore(
+      await store.points(id),
+      await store.events(id),
+      autoPause: _autoPause,
+    );
+    await store.save(id, const [], engine.interrupt());
+    _unfinished = null;
+    await _record(id, engine);
+  });
+
+  /// Saves the interrupted ride as it is.
+  Future<void> finishUnfinished() => _enqueue(_finishUnfinished);
+
+  Future<void> _finishUnfinished() async {
+    final id = _unfinished;
+    if (id == null) return;
+    final engine = TrackEngine.restore(
+      await store.points(id),
+      await store.events(id),
+    );
+    await _finish(id, engine, engine.lastTime);
+    _unfinished = null;
+  }
+
+  Future<void> _record(int id, TrackEngine engine) async {
+    error = null;
+    _finished = null;
+    _engine = engine;
+    _activity = id;
+    _updateScreen();
+    // The recording works without the notification being visible.
+    unawaited(device.requestNotifications().catchError((_) {}));
+    await _listen();
+  }
+
+  /// Stops recording. Returns false if there was nothing to save.
+  Future<bool> stop() async {
+    var saved = false;
     await _enqueue(() async {
-      final file = _file;
-      if (file == null) return;
-      _finishedTime = rideTime;
-      _finishedTotalTime = totalTime;
-      _startedAt = null;
-      _file = null;
-      try {
-        result = file.finish();
-      } on FileSystemException catch (e) {
-        error = 'Could not save the ride: ${e.message}';
-      }
+      final id = _activity;
+      final engine = _engine;
+      if (id == null || engine == null) return;
+      final end = _gpsNow;
+      _finished = engine.summary(end);
+      _activity = null;
+      _engine = null;
+      _updateScreen();
       await _cancel();
       if (_foreground) await _listen();
+      saved = await _finish(id, engine, end);
     });
-    return result;
+    return saved;
+  }
+
+  Future<bool> _finish(int id, TrackEngine engine, DateTime? end) async {
+    final summary = end == null ? null : engine.summary(end);
+    if (summary == null) {
+      await store.delete(id);
+      return false;
+    }
+    await store.finish(id, summary);
+    return true;
   }
 
   /// Runs [action] after earlier ones, so subscriptions never overlap.
@@ -160,7 +235,7 @@ class RideController extends ChangeNotifier {
         try {
           await action();
         } catch (e) {
-          error = 'GPS error: $e';
+          error = 'Something went wrong: $e';
         }
         _notify();
       });
@@ -176,12 +251,10 @@ class RideController extends ChangeNotifier {
         .listen(
           _onFix,
           onError: (Object e) {
-            if (e is LocationServiceDisabledException) {
-              problem = LocationProblem.serviceDisabled;
-            } else {
-              error = 'GPS error: $e';
-            }
+            error = 'GPS error: $e';
             _notify();
+            // Finds out whether location was turned off.
+            _enqueue(() async => problem = await location.prepare(ask: false));
           },
         );
   }
@@ -192,36 +265,27 @@ class RideController extends ChangeNotifier {
     await subscription?.cancel();
   }
 
-  void _onFix(Position fix) {
+  void _onFix(GpsFix fix) {
     _fix = fix;
     _fixReceivedAt = now();
     problem = null;
-    final file = _file;
-    if (file != null) {
-      final wasPaused = stats.paused;
-      final track = stats.add(fix);
-      if (stats.paused != wasPaused) _onPauseChanged(fix);
-      try {
-        if (wasPaused && !stats.paused) file.startSegment();
-        track.forEach(file.add);
-      } on FileSystemException catch (e) {
-        error = 'Could not save the ride: ${e.message}';
-      }
+    final id = _activity;
+    final engine = _engine;
+    if (id != null && engine != null) {
+      final update = engine.add(fix);
+      // The database runs these in order, and before anything done later.
+      store.save(id, update.points, update.events).catchError((Object e) {
+        error = 'Could not save the ride: $e';
+        _notify();
+      });
     }
     _notify();
   }
 
-  void _onPauseChanged(Position fix) {
-    // The GPS and phone clocks can differ, so only use the GPS clock to see how
-    // long ago the change happened.
-    final at = now().subtract(fix.timestamp.difference(stats.pauseChangedAt!));
-    final pausedAt = _pausedAt;
-    if (stats.paused) {
-      _pausedAt = at.isBefore(_startedAt!) ? _startedAt : at;
-    } else if (pausedAt != null) {
-      if (at.isAfter(pausedAt)) _pausedTime += at.difference(pausedAt);
-      _pausedAt = null;
-    }
+  void _updateScreen() {
+    unawaited(
+      device.keepScreenOn(_keepScreenOn && isRecording).catchError((_) {}),
+    );
   }
 
   void _notify() {

@@ -1,3 +1,7 @@
+# Personal rides and large map files don't belong in the repository
+*.fit
+*.pmtiles
+
 # Miscellaneous
 *.class
 *.log

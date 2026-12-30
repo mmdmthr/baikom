@@ -1,20 +1,67 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hello_flutter/activity/activity_store.dart';
+import 'package:hello_flutter/files/file_library.dart';
 import 'package:hello_flutter/main.dart';
+import 'package:hello_flutter/map/pmtiles.dart';
 import 'package:hello_flutter/ride/location_source.dart';
 import 'package:hello_flutter/ride/ride_controller.dart';
-import 'package:hello_flutter/ride/ride_store.dart';
+import 'package:hello_flutter/route/planned_route.dart';
 
 import 'helpers.dart';
 
-/// Stream cancellation completes outside the fake clock, so let it run.
+/// The database and stream cancellation complete outside the fake clock, and what
+/// follows them within it, so let both run in turns.
 Future<void> settle(WidgetTester tester) async {
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 50)),
-  );
+  for (var i = 0; i < 10; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
   await tester.pumpAndSettle();
+}
+
+/// The app with files in a temporary folder.
+class TestApp {
+  TestApp(this.store, {Future<void> Function(bool)? saveAutoPause}) {
+    ride = RideController(
+      location: location,
+      store: store,
+      device: device,
+      saveAutoPause: saveAutoPause,
+    );
+  }
+
+  final ActivityStore store;
+  final location = FakeLocation();
+  final device = FakeDevice();
+  final directory = tempDirectory();
+  late final RideController ride;
+
+  FileLibrary<T> _library<T>(String name) => FileLibrary<T>(
+    directory: directory,
+    extension: name,
+    load: (_) async => throw const FormatException('Not used here'),
+    device: device,
+    saveSelected: (_) async {},
+  );
+
+  late final widget = BaikomApp(
+    controller: ride,
+    maps: _library<PmtilesInfo>('pmtiles'),
+    routes: _library<PlannedRoute>('gpx'),
+    oldRides: directory,
+    readBattery: () async => 39,
+  );
+}
+
+Future<TestApp> createApp(
+  WidgetTester tester, {
+  Future<void> Function(bool)? saveAutoPause,
+}) async {
+  final store = await tester.runAsync(openStore);
+  return TestApp(store!, saveAutoPause: saveAutoPause);
 }
 
 void main() {
@@ -23,15 +70,11 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.reset);
-      final dir = Directory.systemTemp.createTempSync('baikom');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final location = FakeLocation();
-      final ride = RideController(location: location, store: RideStore(dir));
+      final app = await createApp(tester);
+      final TestApp(:ride, :location) = app;
 
-      await tester.pumpWidget(
-        BaikomApp(controller: ride, readBattery: () async => 39),
-      );
-      await ride.init();
+      await tester.pumpWidget(app.widget);
+      await tester.runAsync(ride.init);
       await tester.pump();
       expect(find.text('39'), findsOneWidget);
       expect(find.text('-'), findsOneWidget);
@@ -67,7 +110,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Saved rides'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('ride-2'), findsOneWidget);
+      await settle(tester);
+      expect(find.textContaining('· 0.12 km'), findsOneWidget);
+      await tester.tap(find.byTooltip('Export or delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save FIT file'));
+      await settle(tester);
+      expect(
+        app.device.saved.keys.single,
+        matches(RegExp(r'^Baikom-.*\.fit$')),
+      );
 
       await tester.pumpWidget(const SizedBox());
       ride.dispose();
@@ -76,40 +128,53 @@ void main() {
 
   testWidgets('auto-pause can be switched off', (tester) async {
     final saved = <bool>[];
-    final ride = RideController(
-      location: FakeLocation(),
-      store: RideStore(Directory('unused')),
+    final app = await createApp(
+      tester,
       saveAutoPause: (value) async => saved.add(value),
     );
-    await tester.pumpWidget(
-      BaikomApp(controller: ride, readBattery: () async => 39),
-    );
+    final ride = app.ride;
+    await tester.pumpWidget(app.widget);
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Auto-pause'));
     await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    expect(tester.widget<Switch>(find.byType(Switch).first).value, isFalse);
     expect(saved, [false]);
     await tester.pumpWidget(const SizedBox());
     ride.dispose();
   });
 
   testWidgets('explains missing permission', (tester) async {
-    final dir = Directory.systemTemp.createTempSync('baikom');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final location = FakeLocation()..result = LocationProblem.denied;
-    final ride = RideController(location: location, store: RideStore(dir));
-    await tester.pumpWidget(
-      BaikomApp(controller: ride, readBattery: () async => 39),
-    );
-    await ride.init();
+    final app = await createApp(tester);
+    final TestApp(:ride, :location) = app;
+    location.result = LocationProblem.denied;
+    await tester.pumpWidget(app.widget);
+    await tester.runAsync(ride.init);
     await tester.pump();
     expect(find.textContaining('needs location access'), findsOneWidget);
 
     location.result = null;
     await tester.tap(find.text('ALLOW'));
-    await tester.pump();
+    await settle(tester);
     expect(find.textContaining('needs location access'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    ride.dispose();
+  });
+
+  testWidgets('offers to resume an interrupted ride', (tester) async {
+    final app = await createApp(tester);
+    final TestApp(:ride, :location, :store) = app;
+    await tester.runAsync(() => store.create(t0));
+    await tester.pumpWidget(app.widget);
+    await tester.runAsync(ride.init);
+    await tester.pump();
+    expect(find.textContaining('interrupted'), findsOneWidget);
+    await tester.tap(find.text('RESUME'));
+    await settle(tester);
+    expect(find.textContaining('interrupted'), findsNothing);
+    expect(ride.isRecording, isTrue);
+    location.emit(fix(0, 0));
+    await tester.pump();
     await tester.pumpWidget(const SizedBox());
     ride.dispose();
   });

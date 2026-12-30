@@ -22,6 +22,9 @@ class AutoPause {
   /// When the current state really began, which is before it was detected.
   DateTime? get changedAt => _changedAt;
 
+  /// First reading of a possible change that isn't certain yet.
+  DateTime? get candidate => _candidate;
+
   /// Adds a reading. Returns true if it started or ended a pause.
   bool add(DateTime time, double speed) {
     final lastTime = _lastTime;

@@ -1,20 +1,35 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../files/file_library.dart';
+import '../map/pmtiles.dart';
+import '../map/ride_map.dart';
 import '../ride/location_source.dart';
 import '../ride/ride_controller.dart';
+import '../route/planned_route.dart';
 import '../widgets/speed_gauge.dart';
+import 'format.dart';
+import 'library_screen.dart';
 import 'rides_screen.dart';
 
 class SpeedometerScreen extends StatefulWidget {
   const SpeedometerScreen({
     super.key,
     required this.controller,
+    required this.maps,
+    required this.routes,
+    required this.oldRides,
     required this.readBattery,
   });
 
   final RideController controller;
+  final FileLibrary<PmtilesInfo> maps;
+  final FileLibrary<PlannedRoute> routes;
+
+  /// Holds GPX files of rides from before there was a database.
+  final Directory oldRides;
 
   /// Returns the battery level in percent.
   final Future<int> Function() readBattery;
@@ -26,6 +41,7 @@ class SpeedometerScreen extends StatefulWidget {
 class _SpeedometerScreenState extends State<SpeedometerScreen>
     with WidgetsBindingObserver {
   int? _battery;
+  bool _showMap = false;
   late final Timer _batteryTimer;
 
   RideController get _ride => widget.controller;
@@ -71,27 +87,36 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
   Future<void> _toggleRide() async {
     if (!_ride.isRecording) return _ride.start();
 
-    final file = await _ride.stop();
+    final saved = await _ride.stop();
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    if (file != null) {
-      messenger.showSnackBar(
+    if (saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('Ride saved'),
           action: SnackBarAction(
-            label: 'SHARE GPX',
+            label: 'EXPORT',
             onPressed: () {
-              if (mounted) shareRide(context, file);
+              if (mounted) _open(_ridesScreen());
             },
           ),
         ),
       );
     } else if (_ride.error == null) {
-      messenger.showSnackBar(
+      ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Nothing saved: no GPS signal')),
       );
     }
   }
+
+  void _open(Widget screen) => Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => screen));
+
+  Widget _ridesScreen() => RidesScreen(
+    store: _ride.store,
+    device: _ride.device,
+    oldRides: widget.oldRides,
+  );
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -100,6 +125,12 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
       appBar: AppBar(
         title: const Text('Baikom'),
         actions: [
+          IconButton(
+            iconSize: 32,
+            icon: Icon(_showMap ? Icons.speed : Icons.map),
+            tooltip: _showMap ? 'Show the speedometer' : 'Show the map',
+            onPressed: () => setState(() => _showMap = !_showMap),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: IconButton.filled(
@@ -139,18 +170,28 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
                       ),
                     ),
                   ),
-                Expanded(
-                  child: Flex(
-                    direction: landscape ? Axis.horizontal : Axis.vertical,
-                    children: [
-                      Flexible(
-                        flex: landscape ? 1 : 3,
-                        child: Center(child: _buildGauge()),
-                      ),
-                      Expanded(flex: landscape ? 1 : 2, child: _buildGrid()),
-                    ],
+                if (_showMap) ...[
+                  Expanded(
+                    child: RideMap(
+                      ride: _ride,
+                      maps: widget.maps,
+                      routes: widget.routes,
+                    ),
                   ),
-                ),
+                  SizedBox(height: 84, child: _buildStrip()),
+                ] else
+                  Expanded(
+                    child: Flex(
+                      direction: landscape ? Axis.horizontal : Axis.vertical,
+                      children: [
+                        Flexible(
+                          flex: landscape ? 1 : 3,
+                          child: Center(child: _buildGauge()),
+                        ),
+                        Expanded(flex: landscape ? 1 : 2, child: _buildGrid()),
+                      ],
+                    ),
+                  ),
               ],
             );
           },
@@ -164,19 +205,19 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
       child: Builder(
         builder: (context) => ListView(
           children: [
-            ListTile(
-              leading: const Icon(Icons.directions_bike),
-              title: const Text('Saved rides'),
-              onTap: () {
-                Navigator.of(context)
-                  ..pop()
-                  ..push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => RidesScreen(store: _ride.store),
-                    ),
-                  );
-              },
-            ),
+            for (final (icon, title, screen) in [
+              (Icons.directions_bike, 'Saved rides', _ridesScreen),
+              (Icons.route, 'Routes', _routesScreen),
+              (Icons.map, 'Maps', _mapsScreen),
+            ])
+              ListTile(
+                leading: Icon(icon),
+                title: Text(title),
+                onTap: () {
+                  Navigator.pop(context);
+                  _open(screen());
+                },
+              ),
             SwitchListTile(
               secondary: const Icon(Icons.pause_circle_outline),
               title: const Text('Auto-pause'),
@@ -184,10 +225,33 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
               value: _ride.autoPause,
               onChanged: (value) => _ride.autoPause = value,
             ),
+            SwitchListTile(
+              secondary: const Icon(Icons.light_mode_outlined),
+              title: const Text('Keep screen on'),
+              subtitle: const Text('Uses more battery during a ride'),
+              value: _ride.keepScreenOn,
+              onChanged: (value) => _ride.keepScreenOn = value,
+            ),
           ],
         ),
       ),
     ),
+  );
+
+  Widget _routesScreen() => LibraryScreen(
+    title: 'Routes',
+    hint:
+        'No routes yet. Copy a GPX file to the phone and import it here to see '
+        'the route on the map.',
+    library: widget.routes,
+  );
+
+  Widget _mapsScreen() => LibraryScreen(
+    title: 'Maps',
+    hint:
+        'No maps yet. Copy a PMTiles file to the phone and import it here to '
+        'use the map offline.',
+    library: widget.maps,
   );
 
   Widget? _buildStatus() {
@@ -207,6 +271,21 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
             child: Text(
               problem == LocationProblem.denied ? 'ALLOW' : 'SETTINGS',
             ),
+          ),
+        ],
+      );
+    }
+    if (_ride.hasUnfinished) {
+      return MaterialBanner(
+        content: const Text('Your last ride was interrupted.'),
+        actions: [
+          TextButton(
+            onPressed: _ride.finishUnfinished,
+            child: const Text('FINISH'),
+          ),
+          TextButton(
+            onPressed: _ride.resumeUnfinished,
+            child: const Text('RESUME'),
           ),
         ],
       );
@@ -234,10 +313,7 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
               Text(time, style: const TextStyle(fontSize: 30)),
               _Number(_ride.speedKmh.toStringAsFixed(1), size: 84),
               const Text('km/h', style: _unitStyle),
-              _Number(
-                (_ride.stats.distanceMeters / 1000).toStringAsFixed(2),
-                size: 44,
-              ),
+              _Number(_distance, size: 44),
               const Text('km', style: _unitStyle),
             ],
           ),
@@ -246,8 +322,27 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
     );
   }
 
+  String get _distance =>
+      ((_ride.summary?.distance ?? 0) / 1000).toStringAsFixed(2);
+
+  String get _movingTime =>
+      formatDuration(_ride.summary?.movingTime ?? Duration.zero);
+
+  /// The most important values, shown below the map.
+  Widget _buildStrip() => Row(
+    children: [
+      for (final tile in [
+        _Tile('SPEED', _ride.speedKmh.toStringAsFixed(1), 'km/h'),
+        _Tile('DISTANCE', _distance, 'km'),
+        _Tile('RIDE TIME', _movingTime, ''),
+      ])
+        Expanded(child: tile),
+    ],
+  );
+
   Widget _buildGrid() {
-    final average = _ride.stats.averageSpeed * 3.6;
+    final summary = _ride.summary;
+    String kmh(double? speed) => ((speed ?? 0) * 3.6).toStringAsFixed(1);
     const line = BorderSide(color: Colors.grey, width: 0.5);
     Widget row(Widget a, Widget b) => Expanded(
       child: Row(
@@ -268,26 +363,24 @@ class _SpeedometerScreenState extends State<SpeedometerScreen>
     return Column(
       children: [
         row(
-          _Tile('AVG. SPEED', average.toStringAsFixed(1), 'km/h'),
+          _Tile(
+            'AVG. SPEED',
+            kmh(summary?.averageSpeed),
+            'max. ${kmh(summary?.maxSpeed)} km/h',
+          ),
           _Tile('BATTERY', _battery?.toString() ?? '-', '%'),
         ),
         row(
           _Tile(
             'RIDE TIME',
-            _formatDuration(_ride.rideTime),
-            'total ${_formatDuration(_ride.totalTime)}',
+            _movingTime,
+            'total ${formatDuration(summary?.elapsedTime ?? Duration.zero)}',
           ),
           _Tile('ALTITUDE', _ride.altitude?.round().toString() ?? '-', 'm'),
         ),
       ],
     );
   }
-}
-
-String _formatDuration(Duration time) {
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${time.inHours}:${two(time.inMinutes % 60)}'
-      ':${two(time.inSeconds % 60)}';
 }
 
 const _unitStyle = TextStyle(fontSize: 18, color: Colors.grey);
